@@ -2762,4 +2762,65 @@ describe("PDF viewer", () => {
       });
     });
   });
+
+  describe("Fast scrolling (issue 22263)", () => {
+    let pages;
+
+    beforeEach(async () => {
+      pages = await loadAndWait("tracemonkey.pdf", ".textLayer .endOfContent");
+    });
+
+    afterEach(async () => {
+      await closePages(pages);
+    });
+
+    function scrollFast(page, frames) {
+      return page.evaluate(
+        count =>
+          new Promise(resolve => {
+            const container = document.getElementById("viewerContainer");
+            const step = () => {
+              const { scrollTop } = container;
+              if (count-- > 0) {
+                container.scrollTop += container.clientHeight;
+              }
+              if (container.scrollTop !== scrollTop) {
+                requestAnimationFrame(step);
+                return;
+              }
+              resolve();
+            };
+            requestAnimationFrame(step);
+          }),
+        frames
+      );
+    }
+
+    function waitForVisiblePagesRendered(page) {
+      return page.waitForFunction(() =>
+        window.PDFViewerApplication.pdfViewer._getVisiblePages().views.every(
+          // RenderingStates.FINISHED
+          ({ view }) => view.renderingState === 3
+        )
+      );
+    }
+
+    it("must not render all the pages that are scrolled past", async () => {
+      await Promise.all(
+        pages.map(async ([browserName, page]) => {
+          await scrollFast(page, 10);
+          await waitForVisiblePagesRendered(page);
+
+          const renderingStates = await page.evaluate(() => {
+            const { pdfViewer } = window.PDFViewerApplication;
+            return [3, 4, 5, 6, 7].map(
+              i => pdfViewer.getPageView(i).renderingState
+            );
+          });
+          // RenderingStates.INITIAL
+          expect(renderingStates).withContext(`In ${browserName}`).toContain(0);
+        })
+      );
+    });
+  });
 });

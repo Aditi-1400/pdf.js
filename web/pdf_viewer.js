@@ -77,6 +77,10 @@ import { SimpleLinkService } from "./pdf_link_service.js";
 
 const DEFAULT_CACHE_SIZE = 10;
 
+const MIN_VISIBLE_DURATION = 200; // ms
+
+const FAST_SCROLL_DELAY = 50; // ms
+
 const PagesCountLimit = {
   FORCE_SCROLL_MODE_PAGE: 10000,
   FORCE_LAZY_PAGE_INIT: 5000,
@@ -266,6 +270,10 @@ class PDFViewer {
   #panPosition = [NaN, NaN];
 
   #printingAllowed = true;
+
+  #fastScrollTimeoutId = null;
+
+  #scrollSample = null;
 
   #scrollTimeoutId = null;
 
@@ -1485,14 +1493,49 @@ class PDFViewer {
     }
     this.#scrollTimeoutId = setTimeout(() => {
       this.#scrollTimeoutId = null;
+      this.#scrollSample = null;
       this.update();
     }, 100);
+
+    const isHorizontal = this._scrollMode === ScrollMode.HORIZONTAL;
+    let position = this.scroll.lastY;
+    if (isHorizontal) {
+      position = this._isContainerRtl ? -this.scroll.lastX : this.scroll.lastX;
+    }
+    const now = document.timeline.currentTime;
+    let isFast = false;
+    if (this.#scrollSample) {
+      const [lastPosition, time] = this.#scrollSample;
+      const { container } = this;
+      const pageView = this._pages[this._currentPageNumber - 1];
+      const [size, scrollSize, pageSize] = isHorizontal
+        ? [container.clientWidth, container.scrollWidth, pageView.width]
+        : [container.clientHeight, container.scrollHeight, pageView.height];
+      const isAtEdge = position <= 0 || position >= scrollSize - size - 1;
+      isFast =
+        !isAtEdge &&
+        (Math.abs(position - lastPosition) / (size + pageSize)) *
+          MIN_VISIBLE_DURATION >
+          now - time;
+    }
+    this.#scrollSample = [position, now];
+
+    clearTimeout(this.#fastScrollTimeoutId);
+    this.#fastScrollTimeoutId = isFast
+      ? setTimeout(() => {
+          this.#fastScrollTimeoutId = null;
+          this.#scrollSample = null;
+          this.update();
+        }, FAST_SCROLL_DELAY)
+      : null;
 
     this.update();
   }
 
   #scrollIntoView(pageView, pageSpot = null) {
     const { div, id } = pageView;
+    clearTimeout(this.#fastScrollTimeoutId);
+    this.#fastScrollTimeoutId = null;
 
     // Ensure that `this._currentPageNumber` is correct, when `#scrollIntoView`
     // is called directly (and not from `#resetCurrentPageView`).
@@ -1519,6 +1562,7 @@ class PDFViewer {
       }
     }
     scrollIntoView(div, pageSpot);
+    this.#scrollSample = null;
 
     // Ensure that the correct *initial* document position is set, when any
     // OpenParameters are used, for documents with non-default Scroll/Spread
@@ -2164,6 +2208,9 @@ class PDFViewer {
   }
 
   forceRendering(currentlyVisiblePages) {
+    if (this.#fastScrollTimeoutId !== null) {
+      return true;
+    }
     const visiblePages = currentlyVisiblePages || this._getVisiblePages();
     const scrollAhead = this.#getScrollAhead(visiblePages);
     const preRenderExtra =
@@ -2668,6 +2715,11 @@ class PDFViewer {
       clearTimeout(this.#scrollTimeoutId);
       this.#scrollTimeoutId = null;
     }
+    if (this.#fastScrollTimeoutId !== null) {
+      clearTimeout(this.#fastScrollTimeoutId);
+      this.#fastScrollTimeoutId = null;
+    }
+    this.#scrollSample = null;
   }
 
   #cleanupSwitchAnnotationEditorMode() {
